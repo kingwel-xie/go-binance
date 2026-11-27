@@ -502,6 +502,16 @@ func (c *Client) NewCommissionRateService() *CommissionRateService {
 	return &CommissionRateService{c: c}
 }
 
+// NewGetUMFeeBurnService returns UM futures BNB fee burn status service
+func (c *Client) NewGetUMFeeBurnService() *GetUMFeeBurnService {
+	return &GetUMFeeBurnService{c: c}
+}
+
+// NewToggleUMFeeBurnService returns UM futures BNB fee burn toggle service
+func (c *Client) NewToggleUMFeeBurnService() *ToggleUMFeeBurnService {
+	return &ToggleUMFeeBurnService{c: c}
+}
+
 // NewAssetCollectionService returns asset collection service
 func (c *Client) NewAssetCollectionService() *AssetCollectionService {
 	return &AssetCollectionService{c: c}
