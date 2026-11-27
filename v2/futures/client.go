@@ -677,6 +677,16 @@ func (c *Client) NewCommissionRateService() *CommissionRateService {
 	return &CommissionRateService{c: c}
 }
 
+// NewGetFeeBurnService gets BNB fee burn status on futures trade
+func (c *Client) NewGetFeeBurnService() *GetFeeBurnService {
+	return &GetFeeBurnService{c: c}
+}
+
+// NewFeeBurnService toggles BNB fee burn on futures trade
+func (c *Client) NewFeeBurnService() *FeeBurnService {
+	return &FeeBurnService{c: c}
+}
+
 // NewGetOpenInterestService init open interest service
 func (c *Client) NewGetOpenInterestService() *GetOpenInterestService {
 	return &GetOpenInterestService{c: c}
