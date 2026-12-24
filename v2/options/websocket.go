@@ -3,6 +3,7 @@ package options
 import (
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -56,24 +57,29 @@ var wsServe = func(cfg *WsConfig, handler WsHandler, errHandler ErrHandler) (don
 		// closed by the client.
 		defer close(doneC)
 		if WebsocketKeepalive {
-			keepAlive(c, WebsocketTimeout)
+			timeout := WebsocketTimeout
+			if timeout <= 0 {
+				timeout = 600 * time.Second
+			}
+			keepAlive(c, timeout, doneC)
 		}
 		// Wait for the stopC channel to be closed.  We do that in a
 		// separate goroutine because ReadMessage is a blocking
 		// operation.
-		silent := false
 		go func() {
 			select {
 			case <-stopC:
-				silent = true
 			case <-doneC:
 			}
-			c.Close()
+			_ = c.Close()
 		}()
 		for {
 			_, message, err := c.ReadMessage()
 			if err != nil {
-				if !silent {
+				select {
+				case <-stopC:
+					// stopped by the caller: not a transport failure
+				default:
 					errHandler(err)
 				}
 				return
@@ -84,10 +90,14 @@ var wsServe = func(cfg *WsConfig, handler WsHandler, errHandler ErrHandler) (don
 	return
 }
 
-func keepAlive(c *websocket.Conn, timeout time.Duration) {
-	ticker := time.NewTicker(timeout)
-
-	lastResponse := time.Now()
+// keepAlive keeps the options stream's original server-ping model: the
+// exchange sends periodic PING frames and we answer each with a PONG, updating
+// lastResponse. The ticker closes the connection only after timeout without a
+// server ping. lastResponse is accessed atomically and the ticker exits with
+// doneC, removing both the data race and the goroutine leak.
+func keepAlive(c *websocket.Conn, timeout time.Duration, doneC <-chan struct{}) {
+	var lastResponse int64
+	atomic.StoreInt64(&lastResponse, time.Now().UnixNano())
 
 	c.SetPingHandler(func(pingData string) error {
 		// Respond with Pong using the server's PING payload
@@ -100,18 +110,24 @@ func keepAlive(c *websocket.Conn, timeout time.Duration) {
 			return err
 		}
 
-		lastResponse = time.Now()
+		atomic.StoreInt64(&lastResponse, time.Now().UnixNano())
 
 		return nil
 	})
 
 	go func() {
+		ticker := time.NewTicker(timeout)
 		defer ticker.Stop()
 		for {
-			<-ticker.C
-			if time.Since(lastResponse) > timeout {
-				c.Close()
+			select {
+			case <-doneC:
 				return
+			case <-ticker.C:
+				last := time.Unix(0, atomic.LoadInt64(&lastResponse))
+				if time.Since(last) > timeout {
+					_ = c.Close()
+					return
+				}
 			}
 		}
 	}()

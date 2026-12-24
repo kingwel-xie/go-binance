@@ -120,26 +120,43 @@ func makeConn() *WsConnection {
 		// websocket.Conn.ReadMessage or when the stopC channel is
 		// closed by the client.
 		defer close(doneC)
-		if WebsocketKeepalive {
-			keepAlive(c, WebsocketTimeout)
+		timeout := WebsocketTimeout
+		keepalive := WebsocketKeepalive
+		if timeout <= 0 {
+			timeout = 60 * time.Second
+		}
+		var pingErrC <-chan error
+		if keepalive {
+			pingErrC = keepAlive(c, timeout, doneC)
 		}
 		// Wait for the stopC channel to be closed.  We do that in a
 		// separate goroutine because ReadMessage is a blocking
 		// operation.
-		adminForced := false
 		go func() {
 			select {
 			case <-stopC:
-				adminForced = true
 			case <-doneC:
 			}
 			_ = c.Close()
 
 		}()
 		for {
+			if keepalive {
+				_ = c.SetReadDeadline(time.Now().Add(timeout))
+			}
 			_, message, err := c.ReadMessage()
 			if err != nil {
-				if !adminForced {
+				if pingErrC != nil {
+					select {
+					case werr := <-pingErrC:
+						err = werr
+					default:
+					}
+				}
+				select {
+				case <-stopC:
+					// stopped by the caller: not a transport failure
+				default:
 					fmt.Printf("error websocket %s, %v\n", getWsAPIEndpoint(), err)
 				}
 				return
