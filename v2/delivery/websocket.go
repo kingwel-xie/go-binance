@@ -43,6 +43,10 @@ type WsTrafficSink interface {
 // WsTrafficFactory, when set, creates one sink per websocket connection.
 var WsTrafficFactory func(endpoint string) WsTrafficSink
 
+// WsCompression enables RFC 7692 permessage-deflate negotiation using gorilla's
+// no-context-takeover offer. Off by default; set from khk config.
+var WsCompression bool
+
 type wsTrafficConn struct {
 	net.Conn
 	sink WsTrafficSink
@@ -64,7 +68,7 @@ var wsServe = func(cfg *WsConfig, handler WsHandler, errHandler ErrHandler) (don
 	Dialer := websocket.Dialer{
 		Proxy:             http.ProxyFromEnvironment,
 		HandshakeTimeout:  45 * time.Second,
-		EnableCompression: false,
+		EnableCompression: WsCompression,
 	}
 	if sink != nil {
 		Dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
