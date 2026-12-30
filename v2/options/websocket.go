@@ -1,6 +1,8 @@
 package options
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"sync/atomic"
@@ -28,6 +30,30 @@ func newWsConfig(endpoint string) *WsConfig {
 	}
 }
 
+// WsTrafficSink receives per-connection byte accounting. Message gets the
+// decompressed payload size; Wire gets the raw transport read bytes (TLS
+// ciphertext for wss). Used by khk's baseline traffic monitor.
+type WsTrafficSink interface {
+	Message(payloadBytes int)
+	Wire(bytes int)
+}
+
+// WsTrafficFactory, when set, creates one sink per websocket connection.
+var WsTrafficFactory func(endpoint string) WsTrafficSink
+
+type wsTrafficConn struct {
+	net.Conn
+	sink WsTrafficSink
+}
+
+func (c *wsTrafficConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.sink != nil {
+		c.sink.Wire(n)
+	}
+	return n, err
+}
+
 var wsServe = func(cfg *WsConfig, handler WsHandler, errHandler ErrHandler) (doneC, stopC chan struct{}, err error) {
 	proxy := http.ProxyFromEnvironment
 	if cfg.Proxy != nil {
@@ -38,10 +64,23 @@ var wsServe = func(cfg *WsConfig, handler WsHandler, errHandler ErrHandler) (don
 		proxy = http.ProxyURL(u)
 	}
 
+	var sink WsTrafficSink
+	if WsTrafficFactory != nil {
+		sink = WsTrafficFactory(cfg.Endpoint)
+	}
 	Dialer := websocket.Dialer{
 		Proxy:             proxy,
 		HandshakeTimeout:  45 * time.Second,
 		EnableCompression: true,
+	}
+	if sink != nil {
+		Dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &wsTrafficConn{Conn: conn, sink: sink}, nil
+		}
 	}
 
 	c, _, err := Dialer.Dial(cfg.Endpoint, nil)
@@ -83,6 +122,9 @@ var wsServe = func(cfg *WsConfig, handler WsHandler, errHandler ErrHandler) (don
 					errHandler(err)
 				}
 				return
+			}
+			if sink != nil {
+				sink.Message(len(message))
 			}
 			handler(message)
 		}
