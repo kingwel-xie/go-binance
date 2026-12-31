@@ -823,6 +823,114 @@ func WsCombinedDepthServe(symbolLevels map[string]string, handler WsDepthHandler
 	return wsServe(cfg, wsHandler, errHandler)
 }
 
+// WsCombinedPartialDepthServeWithRate subscribes to a combined partial depth
+// stream for multiple symbols at the given update rate. Unlike
+// WsCombinedDepthServe it accepts an explicit rate (100ms/250ms/500ms; 250ms
+// and zero omit the rate suffix, which is the venue default) and parses the
+// combined envelope defensively with encoding/json so non-data frames cannot
+// panic the reader.
+func WsCombinedPartialDepthServeWithRate(symbols []string, levels int, rate time.Duration, handler WsDepthHandler, errHandler ErrHandler) (doneC, stopC chan struct{}, err error) {
+	if levels != 5 && levels != 10 && levels != 20 {
+		return nil, nil, errors.New("Invalid levels")
+	}
+	if len(symbols) == 0 {
+		return nil, nil, errors.New("Invalid symbols")
+	}
+	rateStr, err := depthRateSuffix(rate)
+	if err != nil {
+		return nil, nil, err
+	}
+	parts := make([]string, 0, len(symbols))
+	for _, s := range symbols {
+		if s == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s@depth%d%s", strings.ToLower(s), levels, rateStr))
+	}
+	if len(parts) == 0 {
+		return nil, nil, errors.New("Invalid symbols")
+	}
+	endpoint := getCombinedEndpoint() + strings.Join(parts, "/")
+	cfg := newWsConfig(endpoint)
+	wsHandler := func(message []byte) {
+		event, parseErr := parseCombinedDepthMessage(message)
+		if parseErr != nil {
+			errHandler(parseErr)
+			return
+		}
+		if event == nil {
+			return
+		}
+		handler(event)
+	}
+	return wsServe(cfg, wsHandler, errHandler)
+}
+
+func depthRateSuffix(rate time.Duration) (string, error) {
+	switch rate {
+	case 0, 250 * time.Millisecond:
+		return "", nil
+	case 500 * time.Millisecond:
+		return "@500ms", nil
+	case 100 * time.Millisecond:
+		return "@100ms", nil
+	default:
+		return "", errors.New("Invalid rate")
+	}
+}
+
+type wsCombinedDepthPayload struct {
+	Data *struct {
+		Event            string     `json:"e"`
+		Time             int64      `json:"E"`
+		TransactionTime  int64      `json:"T"`
+		Symbol           string     `json:"s"`
+		FirstUpdateID    int64      `json:"U"`
+		LastUpdateID     int64      `json:"u"`
+		PrevLastUpdateID int64      `json:"pu"`
+		Bids             [][]string `json:"b"`
+		Asks             [][]string `json:"a"`
+	} `json:"data"`
+}
+
+// parseCombinedDepthMessage decodes one combined-stream frame into a
+// WsDepthEvent. Frames without a data.symbol (for example control/error
+// payloads) are ignored by returning (nil, nil).
+func parseCombinedDepthMessage(message []byte) (*WsDepthEvent, error) {
+	var payload wsCombinedDepthPayload
+	if err := json.Unmarshal(message, &payload); err != nil {
+		return nil, err
+	}
+	d := payload.Data
+	if d == nil || d.Symbol == "" {
+		return nil, nil
+	}
+	event := &WsDepthEvent{
+		Event:            d.Event,
+		Time:             d.Time,
+		TransactionTime:  d.TransactionTime,
+		Symbol:           d.Symbol,
+		FirstUpdateID:    d.FirstUpdateID,
+		LastUpdateID:     d.LastUpdateID,
+		PrevLastUpdateID: d.PrevLastUpdateID,
+		Bids:             make([]Bid, 0, len(d.Bids)),
+		Asks:             make([]Ask, 0, len(d.Asks)),
+	}
+	for _, b := range d.Bids {
+		if len(b) < 2 {
+			continue
+		}
+		event.Bids = append(event.Bids, Bid{Price: b[0], Quantity: b[1]})
+	}
+	for _, a := range d.Asks {
+		if len(a) < 2 {
+			continue
+		}
+		event.Asks = append(event.Asks, Ask{Price: a[0], Quantity: a[1]})
+	}
+	return event, nil
+}
+
 // WsCombinedDiffDepthServe is similar to WsDiffDepthServe, but it for multiple symbols
 func WsCombinedDiffDepthServe(symbols []string, handler WsDepthHandler, errHandler ErrHandler) (doneC, stopC chan struct{}, err error) {
 	endpoint := getCombinedEndpoint()

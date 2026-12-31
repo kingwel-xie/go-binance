@@ -1344,6 +1344,69 @@ func (s *websocketServiceTestSuite) TestWsCombinedDiffDepthServe() {
 	<-doneC
 }
 
+func (s *websocketServiceTestSuite) TestWsCombinedPartialDepthServeWithRate() {
+	data := []byte(`{
+		"stream":"ethusdc@depth5",
+		"data":{
+			"e":"depthUpdate",
+			"E":1628847118038,
+			"T":1628847117814,
+			"s":"ETHUSDC",
+			"U":21925649843,
+			"u":21925649849,
+			"pu":21925649651,
+			"b":[["3000.00","1.500"],["2999.90","2.000"]],
+			"a":[["3000.10","0.750"],["3000.20","1.000"]]}}`)
+	expected := &WsDepthEvent{
+		Event:            "depthUpdate",
+		Time:             1628847118038,
+		TransactionTime:  1628847117814,
+		Symbol:           "ETHUSDC",
+		FirstUpdateID:    21925649843,
+		LastUpdateID:     21925649849,
+		PrevLastUpdateID: 21925649651,
+		Bids:             []Bid{{Price: "3000.00", Quantity: "1.500"}, {Price: "2999.90", Quantity: "2.000"}},
+		Asks:             []Ask{{Price: "3000.10", Quantity: "0.750"}, {Price: "3000.20", Quantity: "1.000"}},
+	}
+	var gotEndpoint string
+	wsServe = func(cfg *WsConfig, handler WsHandler, errHandler ErrHandler) (doneC, stopC chan struct{}, err error) {
+		gotEndpoint = cfg.Endpoint
+		doneC = make(chan struct{})
+		stopC = make(chan struct{})
+		go func() {
+			<-stopC
+			close(doneC)
+		}()
+		handler(data)
+		// A non-data frame must be ignored instead of panicking.
+		handler([]byte(`{"code":-1121,"msg":"Invalid symbol."}`))
+		return doneC, stopC, nil
+	}
+	called := 0
+	doneC, stopC, err := WsCombinedPartialDepthServeWithRate([]string{"ETHUSDC", "ETHUSD1"}, 5, 250*time.Millisecond, func(event *WsDepthEvent) {
+		called++
+		s.assertDepthEvent(expected, event)
+	}, func(err error) {
+		s.r().NoError(err)
+	})
+	s.r().NoError(err)
+	s.r().Equal("wss://fstream.binance.com/public/stream?streams=ethusdc@depth5/ethusd1@depth5", gotEndpoint)
+	s.r().Equal(1, called)
+	stopC <- struct{}{}
+	<-doneC
+}
+
+func (s *websocketServiceTestSuite) TestWsCombinedPartialDepthServeWithRateInvalid() {
+	_, _, err := WsCombinedPartialDepthServeWithRate([]string{"BTCUSDT"}, 7, 250*time.Millisecond, nil, nil)
+	s.r().EqualError(err, "Invalid levels")
+	_, _, err = WsCombinedPartialDepthServeWithRate(nil, 5, 250*time.Millisecond, nil, nil)
+	s.r().EqualError(err, "Invalid symbols")
+	_, _, err = WsCombinedPartialDepthServeWithRate([]string{""}, 5, 250*time.Millisecond, nil, nil)
+	s.r().EqualError(err, "Invalid symbols")
+	_, _, err = WsCombinedPartialDepthServeWithRate([]string{"BTCUSDT"}, 5, 123*time.Millisecond, nil, nil)
+	s.r().EqualError(err, "Invalid rate")
+}
+
 func (s *websocketServiceTestSuite) assertDepthEvent(e, a *WsDepthEvent) {
 	r := s.r()
 	r.Equal(e.Event, a.Event, "Event")
